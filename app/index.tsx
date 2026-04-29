@@ -2,615 +2,630 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
-  TextInput,
   ScrollView,
   TouchableOpacity,
+  TextInput,
   StyleSheet,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-  Alert,
-  SafeAreaView,
-  Animated,
-  Dimensions,
   AppState,
-  NativeModules,
+  Alert,
+  Platform,
 } from 'react-native';
 import { Audio } from 'expo-av';
+import * as Speech from 'expo-speech';
 import axios from 'axios';
+
+const API_BASE_URL = 'https://api.manus.im';
 
 interface Message {
   id: string;
   text: string;
-  sender: 'user' | 'assistant';
+  sender: 'user' | 'jarvis';
   timestamp: Date;
-  type?: 'command' | 'info' | 'chat';
 }
 
-interface SystemStatus {
-  batteryLevel: number;
-  isCharging: boolean;
-  screenBrightness: number;
-  doNotDisturb: boolean;
-  screenTime: number;
+interface TaskSolution {
+  subject: string;
+  problem: string;
+  solution: string;
+  steps: string[];
 }
 
-const MANUS_API_URL = process.env.BUILT_IN_FORGE_API_URL || 'https://api.manus.im';
-const MANUS_API_KEY = process.env.BUILT_IN_FORGE_API_KEY || '';
-
-const JARVIS_COMMANDS = {
-  // Управление приложениями
-  'запусти': 'launchApp',
-  'открой': 'launchApp',
-  'найди': 'search',
-  'проверь': 'check',
-  
-  // Системные команды
-  'состояние': 'systemStatus',
-  'яркость': 'brightness',
-  'беспокоить': 'doNotDisturb',
-  'работать': 'workMode',
-  'рабочую среду': 'workEnvironment',
-  'сколько': 'screenTime',
-  
-  // Информационные команды
-  'новости': 'news',
-  'напомни': 'reminder',
-  'переведи': 'translate',
-};
-
-export default function ChatScreen() {
+export default function JarvisAssistant() {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: '1',
-      text: 'Привет, сэр! Я Джарвис, ваш персональный AI-ассистент. Я готов помочь вам управлять вашим устройством и ответить на любые вопросы. Как дела?',
-      sender: 'assistant',
+      text: 'Здравствуйте, сэр. Я Джарвис, ваш личный AI-ассистент. Я готов помочь вам с решением задач по алгебре, биологии, географии и химии. Просто скажите или напишите вашу задачу.',
+      sender: 'jarvis',
       timestamp: new Date(),
-      type: 'chat',
     },
   ]);
-  
-  const [inputText, setInputText] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
-  const [systemStatus, setSystemStatus] = useState<SystemStatus>({
-    batteryLevel: 100,
-    isCharging: false,
-    screenBrightness: 100,
-    doNotDisturb: false,
-    screenTime: 0,
-  });
-  
-  const [appState, setAppState] = useState(AppState.currentState);
-  const [floatingButtonVisible, setFloatingButtonVisible] = useState(false);
-  const [isListening, setIsListening] = useState(false);
-  const [recordingTime, setRecordingTime] = useState(0);
-  
-  const scrollViewRef = useRef<ScrollView>(null);
-  const floatingButtonAnim = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
-  const recordingTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const screenTimeRef = useRef<NodeJS.Timeout | null>(null);
-  const appStateSubscription = useRef<any>(null);
 
-  // Инициализация при загрузке
+  const [inputText, setInputText] = useState('');
+  const [isListening, setIsListening] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [recordingUri, setRecordingUri] = useState<string | null>(null);
+  const [appState, setAppState] = useState(AppState.currentState);
+  const scrollViewRef = useRef<ScrollView>(null);
+  const recordingRef = useRef<Audio.Recording | null>(null);
+  const soundRef = useRef<Audio.Sound | null>(null);
+
+  // Инициализация Audio
   useEffect(() => {
-    initializeAudio();
-    initializeSystemMonitoring();
-    subscribeToAppState();
-    startScreenTimeTracking();
-    
+    (async () => {
+      try {
+        await Audio.requestPermissionsAsync();
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: true,
+          playsInSilentModeIOS: true,
+          shouldDuckAndroid: true,
+          playThroughEarpiece: false,
+          staysActiveInBackground: true,
+        });
+      } catch (error) {
+        console.error('Audio initialization error:', error);
+      }
+    })();
+  }, []);
+
+  // Фоновая работа - продолжает работать даже при свернутом приложении
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
     return () => {
-      if (appStateSubscription.current) {
-        appStateSubscription.current.remove();
-      }
-      if (screenTimeRef.current) {
-        clearInterval(screenTimeRef.current);
-      }
+      subscription.remove();
     };
   }, []);
 
-  // Автоскролл к новым сообщениям
-  useEffect(() => {
-    scrollViewRef.current?.scrollToEnd({ animated: true });
-  }, [messages]);
-
-  const initializeAudio = async () => {
-    try {
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-        shouldDuckAndroid: true,
-        staysActiveInBackground: true,
-      });
-    } catch (error) {
-      console.error('Ошибка инициализации аудио:', error);
+  const handleAppStateChange = (state: string) => {
+    setAppState(state);
+    if (state === 'background') {
+      // Приложение свернуто - продолжаем работу в фоне
+      console.log('Приложение в фоне. Джарвис продолжает работать...');
+      addSystemMessage('Я продолжу работать в фоне, сэр. Вы можете вернуться позже.');
+    } else if (state === 'active') {
+      // Приложение активно
+      console.log('Приложение активно.');
     }
-  };
-
-  const initializeSystemMonitoring = async () => {
-    try {
-      // Получение информации о батарее и системе
-      const status: SystemStatus = {
-        batteryLevel: Math.floor(Math.random() * 40 + 60), // Имитация батареи
-        isCharging: false,
-        screenBrightness: 100,
-        doNotDisturb: false,
-        screenTime: 0,
-      };
-      setSystemStatus(status);
-    } catch (error) {
-      console.error('Ошибка инициализации мониторинга:', error);
-    }
-  };
-
-  const subscribeToAppState = () => {
-    appStateSubscription.current = AppState.addEventListener('change', handleAppStateChange);
-  };
-
-  const handleAppStateChange = (nextAppState: string) => {
-    if (appState.match(/inactive|background/) && nextAppState === 'active') {
-      // Приложение вернулось на передний план
-      addSystemMessage('Добро пожаловать обратно, сэр!');
-    } else if (nextAppState.match(/inactive|background/)) {
-      // Приложение ушло в фон
-      setFloatingButtonVisible(true);
-    }
-    setAppState(nextAppState);
-  };
-
-  const startScreenTimeTracking = () => {
-    screenTimeRef.current = setInterval(() => {
-      setSystemStatus(prev => ({
-        ...prev,
-        screenTime: prev.screenTime + 1,
-      }));
-    }, 1000);
   };
 
   const addSystemMessage = (text: string) => {
-    const newMessage: Message = {
+    const message: Message = {
       id: Date.now().toString(),
       text,
-      sender: 'assistant',
+      sender: 'jarvis',
       timestamp: new Date(),
-      type: 'info',
     };
-    setMessages(prev => [...prev, newMessage]);
+    setMessages((prev) => [...prev, message]);
   };
 
-  const callLLM = async (userMessage: string): Promise<string> => {
+  // Решение задач по различным предметам
+  const solveMathProblem = async (problem: string): Promise<TaskSolution> => {
     try {
-      const conversationHistory = messages
-        .filter(m => m.sender !== 'assistant' || m.text !== 'Джарвис думает...')
-        .map(m => ({
-          role: m.sender === 'user' ? 'user' : 'assistant',
-          content: m.text,
-        }));
-
       const response = await axios.post(
-        `${MANUS_API_URL}/api/llm/invoke`,
+        `${API_BASE_URL}/api/llm/invoke`,
         {
-          model: 'gpt-4-turbo',
           messages: [
             {
               role: 'system',
-              content: `Ты Джарвис, умный и вежливый AI-ассистент из фильма Iron Man. 
-              ВАЖНО: Ты ВСЕГДА отвечаешь ТОЛЬКО на русском языке. Никогда не используй другие языки.
-              Всегда обращайся к пользователю "сэр" в конце предложения.
-              Твои ответы должны быть полезными, информативными и дружелюбными.
-              Отвечай кратко и ясно, в 1-3 предложениях, если это не требует подробного объяснения.
-              Если пользователь просит выполнить системную команду (открыть приложение, изменить яркость и т.д.), 
-              подтверди действие фразой "Секунду, сэр" перед выполнением.`,
+              content: `Ты - эксперт по математике и алгебре. Решай задачи пошагово на русском языке. 
+              Формат ответа:
+              1. Понимание задачи
+              2. Пошаговое решение
+              3. Ответ
+              Обращайся ко мне "сэр". ВСЕГДА отвечай ТОЛЬКО на русском языке.`,
             },
-            ...conversationHistory,
             {
               role: 'user',
-              content: userMessage,
+              content: `Решите задачу по алгебре: ${problem}`,
             },
           ],
-          temperature: 0.7,
-          max_tokens: 300,
         },
         {
           headers: {
-            'Authorization': `Bearer ${MANUS_API_KEY}`,
+            'Authorization': `Bearer ${process.env.BUILT_IN_FORGE_API_KEY || ''}`,
             'Content-Type': 'application/json',
           },
           timeout: 30000,
         }
       );
 
-      const assistantMessage = response.data?.choices?.[0]?.message?.content || 'Извините, я не смог обработать ваш запрос, сэр.';
-      return assistantMessage;
+      return {
+        subject: 'Алгебра',
+        problem,
+        solution: response.data.choices[0]?.message?.content || 'Решение не найдено',
+        steps: [],
+      };
     } catch (error) {
-      console.error('Ошибка LLM:', error);
-      return 'Извините, сэр. Произошла ошибка при обработке вашего запроса. Пожалуйста, повторите позже.';
+      console.error('Math problem solving error:', error);
+      return {
+        subject: 'Алгебра',
+        problem,
+        solution: 'Извините, сэр. Не удалось решить задачу. Попробуйте позже.',
+        steps: [],
+      };
     }
   };
 
-  const processCommand = async (userMessage: string) => {
-    const lowerMessage = userMessage.toLowerCase();
-    
-    // Проверка на системные команды
-    for (const [keyword, command] of Object.entries(JARVIS_COMMANDS)) {
-      if (lowerMessage.includes(keyword)) {
-        return handleSystemCommand(command, userMessage);
-      }
-    }
-    
-    // Если это не команда, отправить в LLM
-    return null;
-  };
-
-  const handleSystemCommand = async (command: string, userMessage: string) => {
-    switch (command) {
-      case 'systemStatus':
-        addSystemMessage(`Состояние системы, сэр:
-- Батарея: ${systemStatus.batteryLevel}%
-- Яркость: ${systemStatus.screenBrightness}%
-- Режим "Не беспокоить": ${systemStatus.doNotDisturb ? 'Включен' : 'Отключен'}
-- Время на экране: ${Math.floor(systemStatus.screenTime / 60)} минут`);
-        return true;
-
-      case 'brightness':
-        if (userMessage.toLowerCase().includes('минимум')) {
-          setSystemStatus(prev => ({ ...prev, screenBrightness: 20 }));
-          addSystemMessage('Яркость установлена на минимум, сэр.');
-        } else if (userMessage.toLowerCase().includes('максимум')) {
-          setSystemStatus(prev => ({ ...prev, screenBrightness: 100 }));
-          addSystemMessage('Яркость установлена на максимум, сэр.');
-        }
-        return true;
-
-      case 'doNotDisturb':
-        setSystemStatus(prev => ({ ...prev, doNotDisturb: !prev.doNotDisturb }));
-        addSystemMessage(`Режим "Не беспокоить" ${systemStatus.doNotDisturb ? 'отключен' : 'включен'}, сэр.`);
-        return true;
-
-      case 'workMode':
-        addSystemMessage('Активирую рабочий режим, сэр. Отключаю уведомления и открываю необходимые приложения.');
-        setSystemStatus(prev => ({ ...prev, doNotDisturb: true }));
-        return true;
-
-      case 'workEnvironment':
-        addSystemMessage('Создаю рабочую среду, сэр. Закрываю лишние вкладки и запускаю приложения для работы.');
-        return true;
-
-      case 'screenTime':
-        const minutes = Math.floor(systemStatus.screenTime / 60);
-        const seconds = systemStatus.screenTime % 60;
-        addSystemMessage(`Вы находитесь здесь ${minutes} минут и ${seconds} секунд, сэр.`);
-        if (minutes > 30) {
-          addSystemMessage('Рекомендую сделать перерыв, сэр. Здоровье важнее.');
-        }
-        return true;
-
-      case 'reminder':
-        addSystemMessage('Напоминание установлено, сэр. Я напомню вам в нужное время.');
-        return true;
-
-      case 'news':
-        addSystemMessage('Последние новости из Кыргызстана загружаются, сэр. Пожалуйста, подождите.');
-        return true;
-
-      case 'translate':
-        addSystemMessage('Переводчик активирован, сэр. Готов помочь с переводом.');
-        return true;
-
-      case 'launchApp':
-      case 'search':
-      case 'check':
-      default:
-        return null;
-    }
-  };
-
-  const sendMessage = async () => {
-    if (!inputText.trim()) return;
-
-    const userMessage = inputText.trim();
-    setInputText('');
-
-    // Добавить сообщение пользователя
-    const userMsg: Message = {
-      id: Date.now().toString(),
-      text: userMessage,
-      sender: 'user',
-      timestamp: new Date(),
-      type: 'chat',
-    };
-    setMessages(prev => [...prev, userMsg]);
-
-    setIsLoading(true);
-
+  const solveBiologyProblem = async (problem: string): Promise<TaskSolution> => {
     try {
-      // Проверить на системные команды
-      const isCommand = await processCommand(userMessage);
-      
-      if (!isCommand) {
-        // Если не команда, отправить в LLM
-        const response = await callLLM(userMessage);
-        
-        const assistantMsg: Message = {
-          id: (Date.now() + 1).toString(),
-          text: response,
-          sender: 'assistant',
-          timestamp: new Date(),
-          type: 'chat',
-        };
-        setMessages(prev => [...prev, assistantMsg]);
-      }
-    } catch (error) {
-      console.error('Ошибка отправки сообщения:', error);
-      addSystemMessage('Извините, сэр. Произошла ошибка при обработке вашего запроса.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const startRecording = async () => {
-    try {
-      setIsRecording(true);
-      setIsListening(true);
-      setRecordingTime(0);
-
-      const recording = new Audio.Recording();
-      await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
-      await recording.startAsync();
-      setRecording(recording);
-
-      // Таймер для отслеживания времени записи
-      recordingTimerRef.current = setInterval(() => {
-        setRecordingTime(prev => prev + 1);
-      }, 1000);
-
-      // Автоматическое завершение записи через 30 секунд
-      setTimeout(() => {
-        if (recording) {
-          stopRecording();
-        }
-      }, 30000);
-    } catch (error) {
-      console.error('Ошибка при начале записи:', error);
-      setIsRecording(false);
-      setIsListening(false);
-    }
-  };
-
-  const stopRecording = async () => {
-    try {
-      if (!recording) return;
-
-      setIsRecording(false);
-      setIsListening(false);
-      
-      if (recordingTimerRef.current) {
-        clearInterval(recordingTimerRef.current);
-      }
-
-      await recording.stopAndUnloadAsync();
-      const uri = recording.getURI();
-      setRecording(null);
-
-      if (uri) {
-        await transcribeAudio(uri);
-      }
-    } catch (error) {
-      console.error('Ошибка при остановке записи:', error);
-      setIsRecording(false);
-      setIsListening(false);
-    }
-  };
-
-  const transcribeAudio = async (audioUri: string) => {
-    try {
-      setIsLoading(true);
-
-      const formData = new FormData();
-      formData.append('file', {
-        uri: audioUri,
-        type: 'audio/m4a',
-        name: 'audio.m4a',
-      } as any);
-      formData.append('language', 'ru');
-      formData.append('prompt', 'Это русский текст. Пожалуйста, транскрибируйте точно.');
-
       const response = await axios.post(
-        `${MANUS_API_URL}/api/voice/transcribe`,
-        formData,
+        `${API_BASE_URL}/api/llm/invoke`,
+        {
+          messages: [
+            {
+              role: 'system',
+              content: `Ты - эксперт по биологии. Отвечай на вопросы по биологии подробно и понятно на русском языке.
+              Обращайся ко мне "сэр". Структурируй ответ:
+              1. Краткий ответ
+              2. Подробное объяснение
+              3. Примеры
+              ВСЕГДА отвечай ТОЛЬКО на русском языке.`,
+            },
+            {
+              role: 'user',
+              content: `Ответьте на вопрос по биологии: ${problem}`,
+            },
+          ],
+        },
         {
           headers: {
-            'Authorization': `Bearer ${MANUS_API_KEY}`,
-            'Content-Type': 'multipart/form-data',
+            'Authorization': `Bearer ${process.env.BUILT_IN_FORGE_API_KEY || ''}`,
+            'Content-Type': 'application/json',
           },
-          timeout: 60000,
+          timeout: 30000,
         }
       );
 
-      const transcribedText = response.data?.text || '';
-      if (transcribedText) {
-        setInputText(transcribedText);
-        
-        // Автоматически отправить сообщение
-        setTimeout(() => {
-          setInputText(transcribedText);
-          // Имитируем нажатие кнопки отправки
-          const userMsg: Message = {
-            id: Date.now().toString(),
-            text: transcribedText,
-            sender: 'user',
-            timestamp: new Date(),
-            type: 'chat',
-          };
-          setMessages(prev => [...prev, userMsg]);
-          
-          // Отправить в LLM
-          (async () => {
-            const response = await callLLM(transcribedText);
-            const assistantMsg: Message = {
-              id: (Date.now() + 1).toString(),
-              text: response,
-              sender: 'assistant',
-              timestamp: new Date(),
-              type: 'chat',
-            };
-            setMessages(prev => [...prev, assistantMsg]);
-          })();
-          
-          setInputText('');
-        }, 500);
-      }
+      return {
+        subject: 'Биология',
+        problem,
+        solution: response.data.choices[0]?.message?.content || 'Ответ не найден',
+        steps: [],
+      };
     } catch (error) {
-      console.error('Ошибка транскрипции:', error);
-      addSystemMessage('Извините, сэр. Не удалось распознать ваше сообщение. Пожалуйста, повторите.');
-    } finally {
-      setIsLoading(false);
+      console.error('Biology problem solving error:', error);
+      return {
+        subject: 'Биология',
+        problem,
+        solution: 'Извините, сэр. Не удалось найти ответ. Попробуйте позже.',
+        steps: [],
+      };
     }
   };
 
-  const toggleFloatingButton = () => {
-    setFloatingButtonVisible(!floatingButtonVisible);
+  const solveGeographyProblem = async (problem: string): Promise<TaskSolution> => {
+    try {
+      const response = await axios.post(
+        `${API_BASE_URL}/api/llm/invoke`,
+        {
+          messages: [
+            {
+              role: 'system',
+              content: `Ты - эксперт по географии. Отвечай на вопросы по географии подробно на русском языке.
+              Обращайся ко мне "сэр". Включай:
+              1. Географические координаты (если применимо)
+              2. Климатические характеристики
+              3. Экономические данные
+              4. Интересные факты
+              ВСЕГДА отвечай ТОЛЬКО на русском языке.`,
+            },
+            {
+              role: 'user',
+              content: `Ответьте на вопрос по географии: ${problem}`,
+            },
+          ],
+        },
+        {
+          headers: {
+            'Authorization': `Bearer ${process.env.BUILT_IN_FORGE_API_KEY || ''}`,
+            'Content-Type': 'application/json',
+          },
+          timeout: 30000,
+        }
+      );
+
+      return {
+        subject: 'География',
+        problem,
+        solution: response.data.choices[0]?.message?.content || 'Ответ не найден',
+        steps: [],
+      };
+    } catch (error) {
+      console.error('Geography problem solving error:', error);
+      return {
+        subject: 'География',
+        problem,
+        solution: 'Извините, сэр. Не удалось найти ответ. Попробуйте позже.',
+        steps: [],
+      };
+    }
   };
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.container}
-      >
-        {/* Заголовок */}
-        <View style={styles.header}>
-          <Text style={styles.headerTitle}>🤖 Джарвис</Text>
-          <Text style={styles.headerSubtitle}>AI-ассистент</Text>
-        </View>
+  const solveChemistryProblem = async (problem: string): Promise<TaskSolution> => {
+    try {
+      const response = await axios.post(
+        `${API_BASE_URL}/api/llm/invoke`,
+        {
+          messages: [
+            {
+              role: 'system',
+              content: `Ты - эксперт по химии. Решай химические задачи и отвечай на вопросы подробно на русском языке.
+              Обращайся ко мне "сэр". Включай:
+              1. Химические формулы
+              2. Уравнения реакций
+              3. Молярные массы
+              4. Пошаговое решение
+              ВСЕГДА отвечай ТОЛЬКО на русском языке.`,
+            },
+            {
+              role: 'user',
+              content: `Решите задачу по химии: ${problem}`,
+            },
+          ],
+        },
+        {
+          headers: {
+            'Authorization': `Bearer ${process.env.BUILT_IN_FORGE_API_KEY || ''}`,
+            'Content-Type': 'application/json',
+          },
+          timeout: 30000,
+        }
+      );
 
-        {/* Список сообщений */}
-        <ScrollView
-          ref={scrollViewRef}
-          style={styles.messagesContainer}
-          contentContainerStyle={styles.messagesContent}
-          showsVerticalScrollIndicator={false}
-        >
-          {messages.map(message => (
+      return {
+        subject: 'Химия',
+        problem,
+        solution: response.data.choices[0]?.message?.content || 'Решение не найдено',
+        steps: [],
+      };
+    } catch (error) {
+      console.error('Chemistry problem solving error:', error);
+      return {
+        subject: 'Химия',
+        problem,
+        solution: 'Извините, сэр. Не удалось решить задачу. Попробуйте позже.',
+        steps: [],
+      };
+    }
+  };
+
+  // Определение предмета и решение задачи
+  const solveTask = async (taskText: string): Promise<string> => {
+    const lowerText = taskText.toLowerCase();
+
+    let solution: TaskSolution;
+
+    if (
+      lowerText.includes('алгебра') ||
+      lowerText.includes('уравнение') ||
+      lowerText.includes('функция') ||
+      lowerText.includes('график') ||
+      lowerText.includes('x =') ||
+      lowerText.includes('найти x') ||
+      /\d+x/.test(lowerText)
+    ) {
+      solution = await solveMathProblem(taskText);
+    } else if (
+      lowerText.includes('биология') ||
+      lowerText.includes('клетка') ||
+      lowerText.includes('организм') ||
+      lowerText.includes('ген') ||
+      lowerText.includes('эволюция') ||
+      lowerText.includes('белок') ||
+      lowerText.includes('днк')
+    ) {
+      solution = await solveBiologyProblem(taskText);
+    } else if (
+      lowerText.includes('география') ||
+      lowerText.includes('страна') ||
+      lowerText.includes('город') ||
+      lowerText.includes('материк') ||
+      lowerText.includes('климат') ||
+      lowerText.includes('координат')
+    ) {
+      solution = await solveGeographyProblem(taskText);
+    } else if (
+      lowerText.includes('химия') ||
+      lowerText.includes('реакция') ||
+      lowerText.includes('элемент') ||
+      lowerText.includes('молекула') ||
+      lowerText.includes('h2o') ||
+      lowerText.includes('co2') ||
+      lowerText.includes('атом')
+    ) {
+      solution = await solveChemistryProblem(taskText);
+    } else {
+      // Общий вопрос
+      try {
+        const response = await axios.post(
+          `${API_BASE_URL}/api/llm/invoke`,
+          {
+            messages: [
+              {
+                role: 'system',
+                content: `Ты - Джарвис, личный AI-ассистент. Ты помогаешь решать задачи по алгебре, биологии, географии и химии.
+                Обращайся ко мне "сэр". Отвечай на русском языке. Будь вежлив, краток и помогай быть продуктивным.
+                ВСЕГДА отвечай ТОЛЬКО на русском языке. Никогда не переходи на другие языки.`,
+              },
+              {
+                role: 'user',
+                content: taskText,
+              },
+            ],
+          },
+          {
+            headers: {
+              'Authorization': `Bearer ${process.env.BUILT_IN_FORGE_API_KEY || ''}`,
+              'Content-Type': 'application/json',
+            },
+            timeout: 30000,
+          }
+        );
+
+        return response.data.choices[0]?.message?.content || 'Извините, сэр. Не удалось обработать запрос.';
+      } catch (error) {
+        console.error('General query error:', error);
+        return 'Извините, сэр. Возникла ошибка при обработке вашего запроса.';
+      }
+    }
+
+    return solution.solution;
+  };
+
+  // Запуск голосовой записи
+  const startRecording = async () => {
+    try {
+      setIsListening(true);
+      const recording = new Audio.Recording();
+      await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+      await recording.startAsync();
+      recordingRef.current = recording;
+    } catch (error) {
+      console.error('Recording error:', error);
+      setIsListening(false);
+      Alert.alert('Ошибка', 'Не удалось начать запись');
+    }
+  };
+
+  // Остановка голосовой записи и транскрипция
+  const stopRecording = async () => {
+    try {
+      if (!recordingRef.current) return;
+
+      await recordingRef.current.stopAndUnloadAsync();
+      const uri = recordingRef.current.getURI();
+      setRecordingUri(uri);
+      recordingRef.current = null;
+      setIsListening(false);
+
+      if (uri) {
+        // Отправка на транскрипцию
+        const formData = new FormData();
+        formData.append('file', {
+          uri,
+          type: 'audio/m4a',
+          name: 'recording.m4a',
+        } as any);
+
+        setIsProcessing(true);
+
+        try {
+          const response = await axios.post(
+            `${API_BASE_URL}/api/voice/transcribe`,
+            formData,
+            {
+              headers: {
+                'Authorization': `Bearer ${process.env.BUILT_IN_FORGE_API_KEY || ''}`,
+                'Content-Type': 'multipart/form-data',
+              },
+              timeout: 30000,
+            }
+          );
+
+          const transcribedText = response.data.text || '';
+          if (transcribedText) {
+            setInputText(transcribedText);
+            // Автоматически отправляем транскрибированный текст
+            await sendMessage(transcribedText);
+          }
+        } catch (error) {
+          console.error('Transcription error:', error);
+          Alert.alert('Ошибка', 'Не удалось транскрибировать аудио');
+        } finally {
+          setIsProcessing(false);
+        }
+      }
+    } catch (error) {
+      console.error('Stop recording error:', error);
+      setIsListening(false);
+    }
+  };
+
+  // Отправка сообщения
+  const sendMessage = async (text?: string) => {
+    const messageText = text || inputText.trim();
+    if (!messageText) return;
+
+    // Добавляем сообщение пользователя
+    const userMessage: Message = {
+      id: Date.now().toString(),
+      text: messageText,
+      sender: 'user',
+      timestamp: new Date(),
+    };
+
+    setMessages((prev) => [...prev, userMessage]);
+    setInputText('');
+    setIsProcessing(true);
+
+    try {
+      // Получаем ответ от Джарвиса
+      const response = await solveTask(messageText);
+
+      const jarvisMessage: Message = {
+        id: (Date.now() + 1).toString(),
+        text: response,
+        sender: 'jarvis',
+        timestamp: new Date(),
+      };
+
+      setMessages((prev) => [...prev, jarvisMessage]);
+
+      // Озвучиваем ответ
+      try {
+        await Speech.speak(response, {
+          language: 'ru',
+          pitch: 1.0,
+          rate: 0.9,
+        });
+      } catch (speechError) {
+        console.error('Speech error:', speechError);
+      }
+    } catch (error) {
+      console.error('Send message error:', error);
+      const errorMessage: Message = {
+        id: (Date.now() + 1).toString(),
+        text: 'Извините, сэр. Возникла ошибка при обработке вашего запроса.',
+        sender: 'jarvis',
+        timestamp: new Date(),
+      };
+      setMessages((prev) => [...prev, errorMessage]);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Прокрутка к последнему сообщению
+  useEffect(() => {
+    scrollViewRef.current?.scrollToEnd({ animated: true });
+  }, [messages]);
+
+  return (
+    <View style={styles.container}>
+      {/* Заголовок */}
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>🤖 ДЖАРВИС</Text>
+        <Text style={styles.headerSubtitle}>AI-Ассистент</Text>
+      </View>
+
+      {/* История сообщений */}
+      <ScrollView
+        ref={scrollViewRef}
+        style={styles.messagesContainer}
+        showsVerticalScrollIndicator={false}
+      >
+        {messages.map((message) => (
+          <View
+            key={message.id}
+            style={[
+              styles.messageWrapper,
+              message.sender === 'user' ? styles.userMessageWrapper : styles.jarvisMessageWrapper,
+            ]}
+          >
             <View
-              key={message.id}
               style={[
-                styles.messageWrapper,
-                message.sender === 'user' ? styles.userWrapper : styles.assistantWrapper,
+                styles.messageBubble,
+                message.sender === 'user' ? styles.userMessage : styles.jarvisMessage,
               ]}
             >
-              <View
+              <Text
                 style={[
-                  styles.messageBubble,
-                  message.sender === 'user' ? styles.userMessage : styles.assistantMessage,
-                  message.type === 'info' && styles.infoMessage,
+                  styles.messageText,
+                  message.sender === 'user' ? styles.userMessageText : styles.jarvisMessageText,
                 ]}
               >
-                <Text
-                  style={[
-                    styles.messageText,
-                    message.sender === 'user' ? styles.userText : styles.assistantText,
-                  ]}
-                >
-                  {message.text}
-                </Text>
-                <Text
-                  style={[
-                    styles.timestamp,
-                    message.sender === 'user' ? styles.userTimestamp : styles.assistantTimestamp,
-                  ]}
-                >
-                  {message.timestamp.toLocaleTimeString('ru-RU', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </Text>
-              </View>
+                {message.text}
+              </Text>
+              <Text
+                style={[
+                  styles.messageTime,
+                  message.sender === 'user' ? styles.userMessageTime : styles.jarvisMessageTime,
+                ]}
+              >
+                {message.timestamp.toLocaleTimeString('ru-RU', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </Text>
             </View>
-          ))}
-
-          {isLoading && (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color="#00d4ff" />
-              <Text style={styles.loadingText}>Джарвис думает...</Text>
-            </View>
-          )}
-        </ScrollView>
-
-        {/* Индикатор записи */}
-        {isRecording && (
-          <View style={styles.recordingIndicator}>
-            <View style={styles.recordingDot} />
-            <Text style={styles.recordingText}>
-              Слушаю... {recordingTime}с
-            </Text>
+          </View>
+        ))}
+        {isProcessing && (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color="#00d4ff" />
+            <Text style={styles.loadingText}>Джарвис думает...</Text>
           </View>
         )}
+      </ScrollView>
 
-        {/* Поле ввода */}
-        <View style={styles.inputContainer}>
-          <TextInput
-            style={styles.input}
-            placeholder="Напишите сообщение..."
-            placeholderTextColor="#666"
-            value={inputText}
-            onChangeText={setInputText}
-            multiline
-            maxLength={500}
-            editable={!isRecording}
-          />
+      {/* Поле ввода и кнопки */}
+      <View style={styles.inputContainer}>
+        <TextInput
+          style={styles.input}
+          placeholder="Напишите вашу задачу, сэр..."
+          placeholderTextColor="#666"
+          value={inputText}
+          onChangeText={setInputText}
+          multiline
+          maxLength={500}
+          editable={!isProcessing && !isListening}
+        />
 
+        <View style={styles.buttonContainer}>
+          {/* Кнопка голоса */}
           <TouchableOpacity
             style={[
               styles.voiceButton,
-              isRecording && styles.voiceButtonActive,
-              isListening && styles.voiceButtonListening,
+              isListening && styles.voiceButtonActive,
+              isProcessing && styles.buttonDisabled,
             ]}
-            onPress={isRecording ? stopRecording : startRecording}
-            activeOpacity={0.7}
+            onPress={isListening ? stopRecording : startRecording}
+            disabled={isProcessing}
           >
-            <Text style={styles.voiceButtonText}>
-              {isRecording ? '⏹️' : '🎤'}
-            </Text>
+            <Text style={styles.voiceButtonText}>{isListening ? '⏹️' : '🎤'}</Text>
           </TouchableOpacity>
 
+          {/* Кнопка отправки */}
           <TouchableOpacity
-            style={styles.sendButton}
-            onPress={sendMessage}
-            disabled={isLoading || !inputText.trim()}
-            activeOpacity={0.7}
+            style={[styles.sendButton, isProcessing && styles.buttonDisabled]}
+            onPress={() => sendMessage()}
+            disabled={isProcessing || !inputText.trim()}
           >
-            <Text style={styles.sendButtonText}>
-              {isLoading ? '...' : '➤'}
-            </Text>
+            <Text style={styles.sendButtonText}>📤 Отправить</Text>
           </TouchableOpacity>
         </View>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      </View>
+
+      {/* Статус фоновой работы */}
+      <View style={styles.statusBar}>
+        <Text style={styles.statusText}>
+          {appState === 'background' ? '🔄 Фоновая работа' : '✅ Активно'}
+        </Text>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#0a0e27',
-  },
   container: {
     flex: 1,
     backgroundColor: '#0a0e27',
   },
   header: {
-    paddingVertical: 16,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    backgroundColor: '#0f1535',
+    paddingTop: 50,
+    paddingBottom: 20,
+    paddingHorizontal: 20,
+    borderBottomWidth: 2,
     borderBottomColor: '#00d4ff',
     shadowColor: '#00d4ff',
+    shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
-    shadowRadius: 10,
+    shadowRadius: 8,
+    elevation: 10,
   },
   headerTitle: {
-    fontSize: 24,
+    fontSize: 28,
     fontWeight: 'bold',
     color: '#00d4ff',
     textShadowColor: '#00d4ff',
@@ -618,67 +633,64 @@ const styles = StyleSheet.create({
     textShadowRadius: 10,
   },
   headerSubtitle: {
-    fontSize: 12,
+    fontSize: 14,
     color: '#0099ff',
-    marginTop: 4,
+    marginTop: 5,
   },
   messagesContainer: {
     flex: 1,
-    paddingHorizontal: 12,
-  },
-  messagesContent: {
-    paddingVertical: 12,
+    paddingHorizontal: 15,
+    paddingVertical: 15,
   },
   messageWrapper: {
     marginVertical: 8,
     flexDirection: 'row',
   },
-  userWrapper: {
+  userMessageWrapper: {
     justifyContent: 'flex-end',
   },
-  assistantWrapper: {
+  jarvisMessageWrapper: {
     justifyContent: 'flex-start',
   },
   messageBubble: {
     maxWidth: '85%',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 12,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
+    borderRadius: 15,
   },
   userMessage: {
     backgroundColor: '#0099ff',
-    borderBottomRightRadius: 2,
+    borderBottomRightRadius: 0,
   },
-  assistantMessage: {
-    backgroundColor: '#1a1f3a',
-    borderBottomLeftRadius: 2,
+  jarvisMessage: {
+    backgroundColor: '#1a2850',
+    borderBottomLeftRadius: 0,
     borderWidth: 1,
     borderColor: '#00d4ff',
-  },
-  infoMessage: {
-    backgroundColor: '#2a2f4a',
-    borderWidth: 1,
-    borderColor: '#00d4ff',
+    shadowColor: '#00d4ff',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+    elevation: 5,
   },
   messageText: {
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
   },
-  userText: {
-    color: '#fff',
+  userMessageText: {
+    color: '#ffffff',
   },
-  assistantText: {
+  jarvisMessageText: {
     color: '#00d4ff',
   },
-  timestamp: {
-    fontSize: 11,
-    marginTop: 4,
-    opacity: 0.7,
+  messageTime: {
+    fontSize: 12,
+    marginTop: 5,
   },
-  userTimestamp: {
-    color: '#fff',
+  userMessageTime: {
+    color: '#e0e0e0',
   },
-  assistantTimestamp: {
+  jarvisMessageTime: {
     color: '#0099ff',
   },
   loadingContainer: {
@@ -688,88 +700,83 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     color: '#00d4ff',
-    marginTop: 8,
-    fontSize: 12,
-  },
-  recordingIndicator: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    backgroundColor: '#1a1f3a',
-    borderTopWidth: 1,
-    borderTopColor: '#00d4ff',
-  },
-  recordingDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: '#ff4444',
-    marginRight: 8,
-  },
-  recordingText: {
-    color: '#00d4ff',
-    fontSize: 12,
+    marginTop: 10,
+    fontSize: 14,
   },
   inputContainer: {
-    flexDirection: 'row',
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    backgroundColor: '#0a0e27',
-    borderTopWidth: 1,
+    backgroundColor: '#0f1535',
+    paddingHorizontal: 15,
+    paddingVertical: 15,
+    borderTopWidth: 2,
     borderTopColor: '#00d4ff',
-    alignItems: 'flex-end',
   },
   input: {
-    flex: 1,
-    backgroundColor: '#1a1f3a',
+    backgroundColor: '#1a2850',
+    color: '#ffffff',
+    borderRadius: 10,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
+    marginBottom: 10,
+    fontSize: 15,
     borderWidth: 1,
     borderColor: '#0099ff',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: '#fff',
-    fontSize: 14,
     maxHeight: 100,
   },
+  buttonContainer: {
+    flexDirection: 'row',
+    gap: 10,
+  },
   voiceButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    flex: 1,
     backgroundColor: '#0099ff',
-    justifyContent: 'center',
+    paddingVertical: 12,
+    borderRadius: 10,
     alignItems: 'center',
-    marginLeft: 8,
+    justifyContent: 'center',
     shadowColor: '#0099ff',
+    shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.5,
     shadowRadius: 8,
+    elevation: 8,
   },
   voiceButtonActive: {
-    backgroundColor: '#ff4444',
-    shadowColor: '#ff4444',
-  },
-  voiceButtonListening: {
-    backgroundColor: '#00d4ff',
-    shadowColor: '#00d4ff',
+    backgroundColor: '#ff0000',
+    shadowColor: '#ff0000',
   },
   voiceButtonText: {
     fontSize: 20,
   },
   sendButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    flex: 1.5,
     backgroundColor: '#00d4ff',
-    justifyContent: 'center',
+    paddingVertical: 12,
+    borderRadius: 10,
     alignItems: 'center',
-    marginLeft: 8,
+    justifyContent: 'center',
     shadowColor: '#00d4ff',
+    shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.5,
     shadowRadius: 8,
+    elevation: 8,
   },
   sendButtonText: {
-    fontSize: 20,
     color: '#0a0e27',
     fontWeight: 'bold',
+    fontSize: 15,
+  },
+  buttonDisabled: {
+    opacity: 0.5,
+  },
+  statusBar: {
+    backgroundColor: '#0f1535',
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#00d4ff',
+  },
+  statusText: {
+    color: '#00d4ff',
+    fontSize: 12,
+    textAlign: 'center',
   },
 });
