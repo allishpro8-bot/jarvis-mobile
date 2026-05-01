@@ -14,7 +14,7 @@ import {
   Platform,
 } from 'react-native';
 import { Audio } from 'expo-av';
-import * as Speech from 'expo-speech';
+import Tts from 'react-native-tts';
 import axios from 'axios';
 
 // ============================================
@@ -239,10 +239,12 @@ export default function JarvisAssistant() {
 
       // Озвучивание ответа
       if (responseText) {
-        await Speech.speak(responseText, {
-          language: 'ru',
-          pitch: 1,
-          rate: 0.9,
+        await Tts.speak(responseText, {
+          androidParams: {
+            KEY_PARAM_PAN: 0,
+            KEY_PARAM_VOLUME: 0.5,
+            KEY_PARAM_STREAM: 'STREAM_MUSIC',
+          },
         });
       }
     } catch (error) {
