@@ -73,6 +73,47 @@ jarvis-mobile/
 - `BUILT_IN_FORGE_API_URL` - URL API для LLM и Whisper
 - `BUILT_IN_FORGE_API_KEY` - API ключ для доступа к сервисам
 
+## GitHub Actions - Альтернативный способ сборки
+
+**ВАЖНО:** EAS Build в настоящее время недоступен из-за критической ошибки Gradle. Используйте GitHub Actions для сборки APK.
+
+### Настройка GitHub Actions
+
+#### 1. Создайте Expo Token
+
+1. Перейдите на https://expo.dev/settings/tokens
+2. Нажмите "Create Token"
+3. Назовите его "GitHub Actions"
+4. Скопируйте токен
+
+#### 2. Добавьте Secret в GitHub репозиторий
+
+1. Перейдите в **Settings** → **Secrets and variables** → **Actions**
+2. Нажмите **New repository secret**
+3. Имя: `EXPO_TOKEN`
+4. Значение: Вставьте токен из шага 1
+5. Нажмите **Add secret**
+
+#### 3. Запустите сборку
+
+**Автоматически** (при push в main/master):
+```bash
+git push origin main
+```
+
+**Вручную** (через GitHub UI):
+1. Перейдите в **Actions** → **Build Expo APK**
+2. Нажмите **Run workflow**
+3. Выберите тип сборки (preview/production)
+4. Нажмите **Run workflow**
+
+#### 4. Загрузите APK
+
+1. Дождитесь завершения workflow (обычно 10-15 минут)
+2. Перейдите в **Actions** → последний запуск
+3. Скачайте **app-release** из раздела Artifacts
+4. Распакуйте ZIP и получите `app-release.apk`
+
 ## Возможные проблемы и решения
 
 ### Ошибка: "expo-permissions is deprecated"
